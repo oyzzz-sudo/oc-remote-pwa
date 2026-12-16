@@ -1,8 +1,8 @@
 # OC Remote PWA — Agent & Engineer Guide (操作手册)
 
 This is the operational manual: every config has an explicit schema, every secret a
-placeholder, every step a runnable command. The human-facing overview lives in
-[README.md](../README.md); the plain-language intro lives in [guide-zh.md](guide-zh.md).
+placeholder, every step a runnable command. The human-facing front page is
+[README.md](../README.md) (bilingual, anchor-switched).
 
 Nothing personal is baked into this repo — all hostnames, addresses, keys and
 credentials are runtime configuration (files below, env vars, placeholders).
@@ -43,14 +43,14 @@ scripts/
   gen-vapid.mjs       generate gateway/vapid.json (web push keypair)
 web/                  the PWA (plain files, no build system; index.html is the whole app)
 ops/                  opencode storage GC cron script
-docs/                 human intro (guide-zh.md) + this manual
+docs/                 this manual
 ```
 
 ## Human-in-the-loop: steps the USER must do by hand
 
-This project is deployed **by an agent, not by the user** — the user-facing guides
-([guide.md](guide.md), [guide-zh.md](guide-zh.md)) tell users to hand the repo to you
-and say "deploy this following docs/agent-guide.md". When following this manual, pause
+This project is deployed **by an agent, not by the user** — the human-facing README
+tells users to hand the repo to you and say "deploy this following
+docs/agent-guide.md". When following this manual, pause
 and walk the user through these steps — they cannot be automated:
 
 1. Create / log into a Tailscale account (browser, user's own credentials)
@@ -201,5 +201,5 @@ host. Any process manager (systemd/pm2/launchd) works instead of docker.
 - The ASR backend list, VAPID and all secrets are runtime config — never hardcode hosts.
 - When adding provider integrations to `opusage.mjs`, follow the existing pattern:
   credential via key-file env var, degrade gracefully when the file is missing.
-- Human-facing docs: keep [README.md](../README.md) plain-language; put operational
-  detail here; keep [guide-zh.md](guide-zh.md) jargon-free.
+- Human-facing docs: keep [README.md](../README.md) plain-language and bilingual; put
+  operational detail here.
