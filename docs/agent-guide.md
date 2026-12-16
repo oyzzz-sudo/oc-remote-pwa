@@ -73,6 +73,10 @@ agent-automatable.
   basic auth enabled — user `opencode`, password of your choice)
 - A network you trust between gateway and nodes (Tailscale recommended; use the node's
   tailnet IP as its `base`)
+- A model provider for OpenCode itself, from the user's own account: **GLM (Zhipu) and
+  DeepSeek are the providers this project ships tested with**; other providers must be
+  wired into OpenCode by the user (or with your help) before anything works — the
+  gateway only relays to `opencode serve` and never talks to model APIs itself.
 
 ### 1. Gateway config
 

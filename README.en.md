@@ -27,6 +27,17 @@ phone ←—— encrypted link (Tailscale) ——→ your computer
 2. **A phone**
 3. **Tailscale** (free) — lets your phone securely reach home from outside. No router changes.
 
+## Services you set up yourself
+
+| Service | Required? | In one line |
+|---|---|---|
+| **AI model** | Yes | Ships tested with **Zhipu GLM and DeepSeek** — open either account and you're set. Other models must be wired in yourself (details for your agent: [docs/agent-guide.md](docs/agent-guide.md)) |
+| **Doubao voice** | Optional | For voice input only; needs a Volcengine account with the speech service enabled. Skip it, nothing else breaks |
+| **Push notifications** | Optional | Nothing to enable |
+
+Every one runs on your own account; how to open each is detailed in
+[docs/agent-guide.md](docs/agent-guide.md).
+
 ## How do I install it?
 
 **You don't type commands — your agent does.** Hand the repo to your AI agent and say:
