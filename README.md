@@ -1,15 +1,27 @@
 # OC Remote PWA
 
-Self-hosted, phone-first PWA + a zero-dependency Node gateway for browsing and driving
-[OpenCode](https://github.com/sst/opencode) sessions running on your own machines.
-Talk to your coding agents from anywhere: session list, full message history, file/image/PDF
-previews, voice input (cloud + local ASR), web push notifications, and a provider usage panel.
+**Turn OpenCode running on your own machine into an installable phone app.**
+把你电脑上的 OpenCode 装进手机——随处浏览会话、对话、传文件、语音输入。
 
-This README is written to be executed by an agent: every config has an explicit schema,
-every secret a placeholder, every step a runnable command. Nothing personal is baked in —
-all hostnames, addresses, keys and credentials are runtime configuration.
+🤖 **Agent? The operational manual lives in [docs/agent-guide.md](docs/agent-guide.md)** —
+explicit config schemas, env var table, runnable quickstart, security model.
+那个文档是给 agent 和工程师看的：每一步都是可执行命令。
 
-## Features
+📖 **人类用户？请先读中文导读 [docs/guide-zh.md](docs/guide-zh.md)** —
+它是什么、为什么需要 Tailscale、隐私模型、名词小词典，不讲安装步骤。
+
+## What is this? / 这是什么？
+
+**EN**: Talk to your coding agents from anywhere: session list, full message history,
+file/image/PDF previews, voice input (cloud + local ASR), web push notifications.
+Fully self-hosted — your data never leaves your devices — connected over a Tailscale
+virtual private network.
+
+**中文**：OpenCode 本身跑在终端里，人得坐在电脑前才能用。本项目补上"离开电脑"这一块：
+手机上装一个 PWA，随时随地遥控你自己的 OpenCode——看会话、发消息、传文件、语音说话，
+全程自托管，数据不出你自己的设备。
+
+## Features / 功能
 
 - Multi-node session browser: browse sessions of several `opencode serve` hosts behind one gateway
 - Full message history rendering (markdown, tool calls, diffs) with fast pagination
@@ -17,186 +29,69 @@ all hostnames, addresses, keys and credentials are runtime configuration.
 - Voice input with two-tier ASR: Volcengine Doubao (seed-asr flash) cloud first, local faster-whisper fallback
 - Web push notifications (RFC 8291/8292 implemented by hand — zero npm deps)
 - Per-user auth: scrypt password records, HMAC session tokens, hot-reloading users.json
-- Optional usage panel: GLM/DeepSeek/Volcengine spend (adapt or strip — see below)
+- Optional usage panel: GLM/DeepSeek/Volcengine spend (adapt or strip)
 
-## Architecture
-
-```
- phone (PWA, https)
-   │  login: username/password → HMAC session token
-   ▼
- gateway  (this repo, gateway/server.mjs)          — runs anywhere: NAS docker, VPS, mac
-   │  static: web/ (PWA assets, no build step)
-   │  /api/* reverse proxy + Basic auth            ──▶ node A  opencode serve (e.g. your desktop)
-   │  /api/fs, /f/<filetoken> file/media proxy     ──▶ node B  opencode serve (e.g. another box)
-   │  /api/asr voice pipeline:
-   │      1) doubao cloud API (key file)           ──▶ Volcengine seed-asr flash
-   │      2) whisper /asr (ASR_WHISPER_BASE)       ──▶ gateway/whisper-asr/server.py (optional host)
-   │  /api/push web push                           ──▶ Apple/Google push endpoints
-   └─ reads: gateway/nodes.json, gateway/users.json, gateway/vapid.json (all gitignored)
-```
-
-All connections ride Tailscale (or any network you trust); the gateway speaks plain HTTP
-to nodes over the tailnet. The phone needs HTTPS for PWA install + mic access — see
-"HTTPS" below.
-
-## Repo layout
+## How it works / 工作原理
 
 ```
-gateway/
-  server.mjs          the gateway (zero-dependency: node:crypto/http/fs only)
-  nodes.example.json  config template → copy to gateway/nodes.json (gitignored)
-  setpw.mjs           create/reset a user password (writes users.json)
-  opusage.mjs         OPTIONAL usage panel module (provider-specific, env-configured)
-  deploy.sh           rsync+docker-restart deploy template (env-parameterized)
-  whisper-asr/        local ASR fallback service (FastAPI + faster-whisper) + docs
-scripts/
-  gen-vapid.mjs       generate gateway/vapid.json (web push keypair)
-web/                  the PWA (plain files, no build system; index.html is the whole app)
-ops/                  opencode storage GC cron script
+   your phone (PWA, https)               your machine (NAS / desktop)
+┌──────────────────┐   encrypted    ┌─────────────────────────────┐
+│    PWA app       │ ◄───────────► │  gateway (this project)      │
+│ add-to-homescreen│   Tailscale    │  single-file Node, zero deps │
+└──────────────────┘                │        │                     │
+                                    │        ▼                     │
+                                    │  opencode serve (the agent)  │
+                                    └─────────────────────────────┘
 ```
 
-## Quickstart (agent: run these in order)
+The gateway is a small "messenger + gatekeeper" between your phone and your machines:
+it handles login, relays API calls, and moves files — all traffic flows between devices
+you own, over Tailscale's encrypted point-to-point tunnels (no third-party server, no
+router port-forwarding).
 
-### 0. Prerequisites
+## What you need / 需要准备什么
 
-- Node >= 20 on the gateway host (`node --version`)
-- One or more hosts running OpenCode's server: `opencode serve` (default port 4096,
-  basic auth enabled — user `opencode`, password of your choice)
-- A network you trust between gateway and nodes (Tailscale recommended; use the node's
-  tailnet IP as its `base`)
+1. **One always-on machine** — NAS, desktop, or cheap VPS (gateway + opencode serve live here)
+2. **A phone** — iOS or Android, "Add to Home Screen" from the browser
+3. **A free Tailscale account** — installs on both sides, one login each; gives every
+   device a virtual LAN IP so your phone can reach home from anywhere. (Not mandatory —
+   LAN reverse-proxy or a VPS work too, see the guide.)
 
-### 1. Gateway config
+## Quickstart（最快上手路径）
+
+Full runnable steps in [docs/agent-guide.md](docs/agent-guide.md); the short version:
 
 ```bash
-cd gateway
-cp nodes.example.json nodes.json
-# edit nodes.json: see schema below; generate sessionSecret with: openssl rand -hex 32
+# 1. configure: copy nodes.example.json → nodes.json (one node = one opencode serve host)
+# 2. create a user:      node gateway/setpw.mjs alice
+# 3. run:                node gateway/server.mjs
+# 4. expose HTTPS:       tailscale serve  (or caddy/nginx)
+# 5. phone: open the https URL → Add to Home Screen → login
 ```
 
-`nodes.json` schema (gitignored, `chmod 600`):
+Optional add-ons (voice input / push notifications / usage panel) are configured by env
+vars — see the guide's [environment variables table](docs/agent-guide.md#environment-variables-complete-table).
 
-```jsonc
-{
-  "port": 8090,                    // gateway port; env GATEWAY_PORT overrides
-  "sessionSecret": "<openssl rand -hex 32>",  // HMAC key for session tokens — keep secret
-  "nodes": [
-    {
-      "id": "mymac",               // stable handle (used in URLs)
-      "name": "My Mac",            // display label in the UI
-      "base": "http://100.64.0.1:4096",  // opencode serve base URL reachable FROM the gateway
-      "password": "<serve basic-auth password>"  // same password as on `opencode serve`
-    }
-  ]
-}
-```
+## Privacy / 隐私，一段话版本
 
-### 2. Users
+Everything runs on your own hardware; chats and files stay on your disks; phone-to-machine
+traffic rides Tailscale's encrypted tunnels. The one optional exception: if you configure
+Doubao voice input, recorded audio is sent to Volcengine for transcription — skip it and
+there is no external data flow at all. Passwords are scrypt-hashed, sessions are signed
+tokens, media links are short-lived signed URLs.
 
-```bash
-node gateway/setpw.mjs alice     # prompts twice; writes users.json (scrypt, hot-reloaded)
-```
+## Documentation index / 文档索引
 
-### 3. Run
-
-```bash
-GATEWAY_PORT=8090 node gateway/server.mjs
-# verify: curl -s http://127.0.0.1:8090/ | grep -o 'web-v[0-9.]*'
-```
-
-Log in at `http://<gateway>:8090/` with the credentials from step 2.
-
-### 4. HTTPS (required for PWA install + voice recording)
-
-The gateway itself is plain HTTP by design (TLS terminates at the edge). Easiest:
-`tailscale serve` in front of it, e.g. proxy `https://<magicdns-of-gateway>` →
-`http://127.0.0.1:8090`. Any reverse proxy (caddy/nginx) works too.
-
-### 5. Web push (optional)
-
-```bash
-node scripts/gen-vapid.mjs      # writes gateway/vapid.json (gitignored, chmod 600)
-```
-
-Without `vapid.json` the push feature is simply disabled — everything else works.
-Then toggle push on in the PWA settings; iOS requires "Add to Home Screen" first.
-
-### 6. Voice input (optional)
-
-Two independent backends; configure either or both (see `ASR_BACKENDS` in `server.mjs`):
-
-- **Doubao (cloud, primary)**: put your Volcengine seed-asr flash API key in a file and
-  point `DOUBAO_ASR_KEY_FILE` at it (default `~/.volc_asr_key`, `chmod 600`). Get the key
-  from the Volcengine console (speech recognition — seed-asr flash; billed per audio second).
-- **Local whisper (fallback)**: run `gateway/whisper-asr/` on any always-on machine
-  (see its README), then set `ASR_WHISPER_BASE=http://<asr-host>:9001`.
-
-No backend configured → voice input disabled with a clear error, app unaffected.
-
-### 7. Usage panel (optional, provider-specific)
-
-`gateway/opusage.mjs` queries provider billing APIs to show spend in the UI. It is
-**explicitly optional** and personal-setup-flavored: every credential path is an env var
-(`ZHIPU_KEY_FILE`, `DS_KEY_FILE`, `DS_USAGE_JSONL`, `VOLC_AK_FILE`, `VOLC_SK_FILE`),
-defaulting to an `~/.claude/gateway/*.key` layout the author uses. Either point the env
-vars at your own files, or have your agent adapt/strip the module to your providers —
-the gateway runs fine without it.
-
-## Environment variables (complete table)
-
-| Var | Default | Purpose |
+| Doc | For | Content |
 |---|---|---|
-| `GATEWAY_PORT` | `nodes.json` port / 8090 | gateway listen port |
-| `GATEWAY_NODE_URL` | auto-detected tailscale IPv4 | base URL nodes use to fetch files from this gateway |
-| `DOUBAO_ASR_KEY_FILE` | `~/.volc_asr_key` | file with Volcengine seed-asr API key (doubao ASR backend) |
-| `ASR_WHISPER_BASE` | unset (backend off) | whisper-compatible `/asr` endpoint base URL |
-| `ASR_WHISPER_EXTRA` | `&beam_size=1` | extra query params for the whisper transcribe call |
-| `ZHIPU_KEY_FILE` | `~/.claude/gateway/zhipu.key` | opusage: GLM API key file |
-| `DS_KEY_FILE` | `~/.claude/gateway/deepseek.key` | opusage: DeepSeek API key file |
-| `DS_USAGE_JSONL` | `~/.claude/gateway/usage.jsonl` | opusage: local usage ledger |
-| `VOLC_AK_FILE` / `VOLC_SK_FILE` | `~/.claude/gateway/volc_ak` / `volc_sk` | opusage: Volcengine AK/SK (billing query) |
-| `GW_KEYS_HOME` | real user home | opusage: override HOME for the child process (containers mounting keys read-only) |
+| [docs/guide-zh.md](docs/guide-zh.md) | 人 / humans | 中文导读：是什么、为什么、需要什么、名词词典 |
+| [docs/agent-guide.md](docs/agent-guide.md) | 🤖 agents / engineers | 操作手册：config schema、env 表、安全模型、部署 |
+| [gateway/whisper-asr/README.md](gateway/whisper-asr/README.md) | agents | 本地语音识别子服务：安装 + 双引擎选型理由 |
 
-## Security model (why these files never enter git)
+## License
 
-- `nodes.json` — contains node addresses + basic-auth passwords + the session HMAC secret
-- `users.json` — scrypt password records (create via `setpw.mjs`, never edit by hand)
-- `vapid.json` — ES256 private key for web push
-- `.token` (whisper-asr) — node basic-auth password used by `node_run.py`
-
-Mechanics: login issues an HMAC-signed token (365d, sliding renewal, revoked on password
-change via a `pv` counter). Media/download URLs carry a separate short-lived signed file
-token instead of the session token, so shareable links don't leak long-term credentials.
-A denylist blocks serving dotfile-ish secrets (`.ssh`, `.env`, `id_rsa`, ...) through the
-file proxy. Uploads are capped at 200MB and stream-validated against the declared length.
-
-## Deploying
-
-`gateway/deploy.sh` is a template that rsyncs `gateway/` + `web/` to a remote host and
-restarts a docker container. Configure entirely via env:
-
-```bash
-DEPLOY_HOST=me@example.com DEPLOY_KEY=~/.ssh/id_xxx \
-DEPLOY_DIR=apps/oc-remote-pwa DEPLOY_CONTAINER=oc-remote-pwa ./gateway/deploy.sh
-```
-
-`users.json` is excluded from rsync (it may hold other users' records); manage it on the
-host. Any process manager (systemd/pm2/launchd) works instead of docker.
-
-## Adapting this repo (note for agents)
-
-- The gateway has **zero npm dependencies**; do not add a build system unless you mean it.
-- `web/index.html` is the entire frontend (single file, vanilla JS). `web-vNNN` in its
-  title is the cache-busting version clients compare against `WEB_VER`.
-- The ASR backend list, VAPID and all secrets are runtime config — never hardcode hosts.
-- When adding provider integrations to `opusage.mjs`, follow the existing pattern:
-  credential via key-file env var, degrade gracefully when the file is missing.
-
-## Credits & License
-
-Derived from a private personal setup by the original author; community-maintained here.
-
-Copyright © 2026 the oc-remote-pwa authors.
+Copyright © 2026 the oc-remote-pwa authors. Project home:
+https://github.com/oyzzz-sudo/oc-remote-pwa
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
 
@@ -205,3 +100,5 @@ Licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-o
   must be released under AGPL-3.0 with full source.
 - You must retain copyright/license notices and state the source (attribution) when
   redistributing or building on this project.
+
+Derived from a private personal setup by the original author; community-maintained here.
