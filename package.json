@@ -1,0 +1,16 @@
+{
+  "name": "oc-remote-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted phone-first PWA + zero-dependency Node gateway for browsing and driving OpenCode sessions on your own machines",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node gateway/server.mjs",
+    "setpw": "node gateway/setpw.mjs",
+    "gen-vapid": "node scripts/gen-vapid.mjs"
+  }
+}

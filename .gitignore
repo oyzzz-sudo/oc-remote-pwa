@@ -1,0 +1,19 @@
+# secrets: never commit credentials
+gateway/nodes.json        # gateway config: node addresses + basic-auth passwords + session secret
+gateway/users.json        # scrypt password records (create with: node gateway/setpw.mjs <user>)
+gateway/vapid.json        # web-push ES256 signing key (generate: node scripts/gen-vapid.mjs)
+gateway/whisper-asr/.token # opencode serve basic-auth password for node_run.py
+.token
+
+# runtime state
+uploads/
+*.log
+gateway/lastview.json     # per-user last-open session, survives restarts
+gateway/push-subs.json    # web-push subscriptions
+gateway/push-notify.json  # per-session notification allowlist
+gateway/push-prefs.json
+gateway/asr-usage.json    # cumulative doubao billed-audio counter
+
+# noise
+.DS_Store
+__pycache__/

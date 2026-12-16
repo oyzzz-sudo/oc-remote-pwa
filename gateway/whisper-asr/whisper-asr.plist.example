@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: copy to com.<yourname>.whisper-asr.plist, replace every YOUR_* placeholder,
+     install to ~/Library/LaunchAgents/ (commands in README.md). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.YOURNAME.whisper-asr</string>
+  <key>ProgramArguments</key>
+  <array>
+    <!-- absolute path to uvicorn inside the venv you created for this service -->
+    <string>/Users/YOUR_USER/whisper-asr/venv/bin/uvicorn</string>
+    <string>server:app</string>
+    <string>--host</string>
+    <!-- address the ASR service binds to. Use 127.0.0.1 if only the gateway (on the same
+         host or over Tailscale via a local proxy) needs it; use the machine's tailnet IP
+         to expose it to other tailnet devices. -->
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>9001</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/YOUR_USER/whisper-asr</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- point at the local model directory; never a HuggingFace hub name (offline machine
+         would try to re-download on every request). HF_HUB_OFFLINE=1 enforces that. -->
+    <key>ASR_MODEL</key><string>/Users/YOUR_USER/whisper-asr/models/fw-medium</string>
+    <key>HF_HUB_OFFLINE</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/YOUR_USER/whisper-asr/asr.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOUR_USER/whisper-asr/asr.log</string>
+</dict>
+</plist>
