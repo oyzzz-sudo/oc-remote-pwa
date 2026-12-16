@@ -103,5 +103,3 @@ Copyright © 2026 the oc-remote-pwa authors. 项目主页：<https://github.com/
 本项目采用 [GNU Affero 通用公共许可证 v3.0](LICENSE)（AGPL-3.0-only）：
 可自由使用；修改后的版本——无论分发还是仅通过网络提供服务——都必须以同一许可证开源，
 保留版权声明并注明出处。
-
-基于原作者的个人项目整理而来，现由社区维护。
