@@ -655,8 +655,6 @@ function paintNotice(el, type, msg, opt = {}) {
 
 let TOKEN = localStorage.getItem('ocgw_token') || '';
 const fvSignCache = new Map(); // path-bound file URL cache; declared early because logout() may run during boot
-const qs = new URLSearchParams(location.search);
-if (qs.get('token')) { TOKEN = qs.get('token'); localStorage.setItem('ocgw_token', TOKEN); history.replaceState(null, '', location.pathname); }
 let USER = localStorage.getItem('ocgw_user') || '';
 
 let nodes = [], node = null, session = null, sessions = [];
@@ -708,11 +706,11 @@ function saveSession(tok, user) {
 }
 function showLogin() { $('app').hidden = true; $('login').hidden = false; }
 async function api(p, opts = {}) {
-  const sep = p.includes('?') ? '&' : '?';
-  const r = await fetch('/api' + p + sep + 'token=' + encodeURIComponent(TOKEN), {
-    ...opts,
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-  });
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (TOKEN) headers.Authorization = 'Bearer ' + TOKEN; // never put the session token in URLs/logs
+  const r = await fetch('/api' + p, { ...opts, headers });
+  const renewed = r.headers.get('X-Renewed-Token'); // sliding renewal
+  if (renewed) { TOKEN = renewed; try { localStorage.setItem('ocgw_token', TOKEN); } catch {} }
   if (r.status === 401) { if (!opts.silent) logout(); throw new Error('unauthorized'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(j.error?.message || r.status); e.status = r.status; throw e; } // .status lets callers tell 4xx (permanent) from network/5xx (retryable)
@@ -720,6 +718,7 @@ async function api(p, opts = {}) {
 }
 function logout() {
   TOKEN = ''; USER = '';
+  fetch('/api/auth/logout', { method: 'POST' }).catch(() => {}); // clear the HttpOnly cookie used by EventSource
   localStorage.removeItem('ocgw_token'); localStorage.removeItem('ocgw_user');
   for (const k in sses) { sses[k].close(); delete sses[k]; }
   clearInterval(healthTimer); clearInterval(permTimer);
@@ -1895,7 +1894,7 @@ function prependPaint(sid, older) {
 const sseBackoff = {};
 function ensureSSE(id) {
   if (sses[id]) return;
-  const es = new EventSource(`/api/${id}/event?token=${encodeURIComponent(TOKEN)}`);
+  const es = new EventSource(`/api/${id}/event`); // auth rides the HttpOnly session cookie (set at login/API responses)
   es._beat = Date.now();
   es.onmessage = (ev) => {
     es._beat = Date.now();
@@ -2391,7 +2390,7 @@ setInterval(async () => {
   const t0 = Date.now();
   try {
     const ac = new AbortController(); const to = setTimeout(() => ac.abort(), 4000); // hung fetch must not wedge snapBusy forever
-    const j = await (await fetch(`/api/gwsnap/${sid}?token=${encodeURIComponent(TOKEN)}`, { signal: ac.signal })).json();
+    const j = await (await fetch(`/api/gwsnap/${sid}`, { headers: TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {}, signal: ac.signal })).json();
     clearTimeout(to);
     DIAG.push('poll', `${Date.now() - t0}ms cur=${st.cur ? st.cur.type + ':' + (st.cur.text || '').length : '-'} `);
     if (!streamState[sid]) return;
@@ -4974,7 +4973,7 @@ function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 const FV_WEAK_ROOTS = /^\/(?:home|Users|tmp|private\/tmp|private\/var\/folders|var\/folders|vol[0-9]+|mnt|media|Volumes|data|workspace)\//;
-const FV_SENSITIVE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.env(?:\.[^/]+)?|id_rsa|id_ed25519|credentials(?:\.[^/]+)?|shadow|passwd)(?:\/|$)/i;
+const FV_SENSITIVE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.git|\.config\/gcloud|\.env(?:\.[^/]+)?|\.npmrc|\.netrc|\.bash_history|\.zsh_history|\.python_history|id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|known_hosts|credentials(?:\.[^/]+)?|shadow|passwd)(?:\/|$)/i;
 function fvStripLine(p) { return String(p || '').replace(/:\d+(?::\d+)?$/, ''); }
 function fvCanPath(pRaw, allowSpace = false) {
   const p = fvStripLine(pRaw);

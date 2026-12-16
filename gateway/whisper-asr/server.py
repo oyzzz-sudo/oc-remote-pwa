@@ -6,12 +6,15 @@
 import os
 import tempfile
 import time
+from typing import Optional
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from faster_whisper import WhisperModel
 
 MODEL = os.environ.get('ASR_MODEL', 'medium')
 CT = os.environ.get('ASR_COMPUTE_TYPE', 'int8')
+TOKEN = os.environ.get('ASR_WHISPER_TOKEN', '')
+MAX_AUDIO_BYTES = int(os.environ.get('ASR_MAX_BYTES', str(30 * 1024 * 1024)))
 ROOT = os.path.expanduser('~/whisper-asr/models')
 
 model = WhisperModel(MODEL, device='cpu', compute_type=CT, download_root=ROOT)
@@ -28,8 +31,13 @@ def root():
 @app.post('/asr')
 async def asr(audio_file: UploadFile = File(...), task: str = 'transcribe',
               language: str = 'zh', output: str = 'json', initial_prompt: str = '',
-              vad_filter: bool = False, beam_size: int = 5):
+              vad_filter: bool = False, beam_size: int = 5,
+              authorization: Optional[str] = Header(default=None)):
+    if TOKEN and authorization != f'Bearer {TOKEN}':
+        raise HTTPException(status_code=401, detail='unauthorized')
     data = await audio_file.read()
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail='audio too large')
     t0 = time.time()
     tmp = tempfile.NamedTemporaryFile(suffix='.audio', delete=True)
     try:

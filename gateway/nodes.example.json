@@ -1,5 +1,5 @@
 {
-  "_comment": "Template: copy to gateway/nodes.json (gitignored, chmod 600). port = gateway listen port (env GATEWAY_PORT wins). sessionSecret = HMAC key for login sessions — generate with: openssl rand -hex 32. nodes[] = hosts running `opencode serve` with basic auth (user 'opencode', password = the node's 'password' field). base = address reachable FROM the gateway host (a tailscale IP is ideal). id = stable handle used in URLs; name = display label in the UI.",
+  "_comment": "Template: copy to gateway/nodes.json (gitignored, chmod 600). port = gateway listen port (env GATEWAY_PORT wins). sessionSecret = HMAC key for login sessions — generate with: openssl rand -hex 32 (the gateway refuses placeholders and values shorter than 32 chars). nodes[] = hosts running `opencode serve` with basic auth (user 'opencode', password = the node's 'password' field). base = address reachable FROM the gateway host (a tailscale IP is ideal). id = stable handle used in URLs; name = display label in the UI.",
   "port": 8090,
   "sessionSecret": "REPLACE_WITH_OUTPUT_OF_openssl_rand_-hex_32",
   "nodes": [

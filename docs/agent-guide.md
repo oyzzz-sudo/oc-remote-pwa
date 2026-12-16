@@ -2,10 +2,12 @@
 
 This is the operational manual: every config has an explicit schema, every secret a
 placeholder, every step a runnable command. The human-facing front page is
-[README.md](../README.md) (bilingual, anchor-switched).
+[README.md](../README.md) (bilingual, with a language link at the top).
 
-Nothing personal is baked into this repo — all hostnames, addresses, keys and
-credentials are runtime configuration (files below, env vars, placeholders).
+Core prerequisites: Node >= 20 on the gateway host, OpenCode installed and served via
+`opencode serve` on one or more nodes (<https://opencode.ai/>), and Tailscale for the
+encrypted phone-to-gateway link. Runtime secrets and state are gitignored; deploy tools
+must never sync them from a developer machine.
 
 ## Architecture
 
@@ -86,7 +88,8 @@ cp nodes.example.json nodes.json
 # edit nodes.json: see schema below; generate sessionSecret with: openssl rand -hex 32
 ```
 
-`nodes.json` schema (gitignored, `chmod 600`):
+`nodes.json` schema (gitignored, `chmod 600`). The gateway refuses to start if
+`sessionSecret` is shorter than 32 characters or still contains the `REPLACE` placeholder:
 
 ```jsonc
 {
@@ -123,6 +126,7 @@ Log in at `http://<gateway>:8090/` with the credentials from step 2.
 The gateway itself is plain HTTP by design (TLS terminates at the edge). Easiest:
 `tailscale serve` in front of it, e.g. proxy `https://<magicdns-of-gateway>` →
 `http://127.0.0.1:8090`. Any reverse proxy (caddy/nginx) works too.
+Keep the gateway bound to localhost/tailnet only — never port-forward it to the public internet.
 
 ### 5. Web push (optional)
 
@@ -141,7 +145,9 @@ Two independent backends; configure either or both (see `ASR_BACKENDS` in `serve
   point `DOUBAO_ASR_KEY_FILE` at it (default `~/.volc_asr_key`, `chmod 600`). Get the key
   from the Volcengine console (speech recognition — seed-asr flash; billed per audio second).
 - **Local whisper (fallback)**: run `gateway/whisper-asr/` on any always-on machine
-  (see its README), then set `ASR_WHISPER_BASE=http://<asr-host>:9001`.
+  (see its README), then set `ASR_WHISPER_BASE=http://<asr-host>:9001`. If the
+  service sets `ASR_WHISPER_TOKEN`, configure the same value on the gateway so
+  `/api/asr` calls send `Authorization: Bearer <token>`.
 
 No backend configured → voice input disabled with a clear error, app unaffected.
 Why this two-tier design (quality/latency/cost trade-offs) is documented in
@@ -164,7 +170,11 @@ the gateway runs fine without it.
 | `GATEWAY_NODE_URL` | auto-detected tailscale IPv4 | base URL nodes use to fetch files from this gateway |
 | `DOUBAO_ASR_KEY_FILE` | `~/.volc_asr_key` | file with Volcengine seed-asr API key (doubao ASR backend) |
 | `ASR_WHISPER_BASE` | unset (backend off) | whisper-compatible `/asr` endpoint base URL |
+| `ASR_WHISPER_TOKEN` | unset | optional Bearer token sent to the whisper service (must match its `ASR_WHISPER_TOKEN`) |
 | `ASR_WHISPER_EXTRA` | `&beam_size=1` | extra query params for the whisper transcribe call |
+| `UPLOAD_RETENTION_DAYS` | `7` | delete gateway-stored uploads older than N days |
+| `GATEWAY_LOGIN_MAX_FAILS` | `10` | failed login attempts per IP+username before a temporary lockout |
+| `GATEWAY_LOGIN_WINDOW_MS` | `300000` | login lockout / failure window in milliseconds |
 | `ZHIPU_KEY_FILE` | `~/.claude/gateway/zhipu.key` | opusage: GLM API key file |
 | `DS_KEY_FILE` | `~/.claude/gateway/deepseek.key` | opusage: DeepSeek API key file |
 | `DS_USAGE_JSONL` | `~/.claude/gateway/usage.jsonl` | opusage: local usage ledger |
@@ -179,10 +189,25 @@ the gateway runs fine without it.
 - `.token` (whisper-asr) — node basic-auth password used by `node_run.py`
 
 Mechanics: login issues an HMAC-signed token (365d, sliding renewal, revoked on password
-change via a `pv` counter). Media/download URLs carry a separate short-lived signed file
-token instead of the session token, so shareable links don't leak long-term credentials.
-A denylist blocks serving dotfile-ish secrets (`.ssh`, `.env`, `id_rsa`, ...) through the
-file proxy. Uploads are capped at 200MB and stream-validated against the declared length.
+change via a `pv` counter). The token is sent in the `Authorization: Bearer` header for
+API calls and mirrored into an `HttpOnly; SameSite=Lax` session cookie for EventSource;
+it is never placed in URL query strings, and auth logs never record tokens or passwords.
+Login attempts are rate-limited per IP+username (temporary 429 lockout). Media/download
+URLs carry a separate short-lived signed file token instead of the session token, so
+shareable links don't leak long-term credentials. A denylist blocks serving dotfile-ish
+secrets (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`, `.git`, `.env`, `.npmrc`,
+`.netrc`, `id_rsa`, `authorized_keys`, ...) through the file proxy; paths are restricted
+to allowlist roots and canonicalized before signing. Uploads are capped at 200MB,
+must match the declared `Content-Length`, are written with `0600` permissions, and
+partial/aborted uploads are removed. Stored uploads and deleted-session trash backups
+are pruned after 7 days by default. ASR logs record only timing and character count,
+never transcript text.
+
+Privacy boundaries to tell the user about: chat prompts/attachments go to the model
+provider configured in OpenCode (GLM/DeepSeek are cloud APIs); Doubao ASR sends audio
+to Volcengine; Web Push payloads are encrypted but delivered through Apple/Google push
+infrastructure; the gateway itself is plain HTTP and must stay behind Tailscale HTTPS
+(never port-forwarded to the public internet).
 
 ## Deploying
 
@@ -194,8 +219,11 @@ DEPLOY_HOST=me@example.com DEPLOY_KEY=~/.ssh/id_xxx \
 DEPLOY_DIR=apps/oc-remote-pwa DEPLOY_CONTAINER=oc-remote-pwa ./gateway/deploy.sh
 ```
 
-`users.json` is excluded from rsync (it may hold other users' records); manage it on the
-host. Any process manager (systemd/pm2/launchd) works instead of docker.
+Runtime secrets/state (`nodes.json`, `users.json`, `vapid.json`, `push-*.json`,
+`lastview.json`, `asr-usage.json`, `trash/`, `uploads/`, `.token`) are excluded from
+rsync; manage them on the remote host. The script still restarts the configured
+container after syncing code/web. Any process manager (systemd/pm2/launchd) works
+instead of docker.
 
 ## Adapting this repo (note for agents)
 

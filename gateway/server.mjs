@@ -25,12 +25,16 @@ function tailnetIPv4() {
 const NODE_URL_BASE = (process.env.GATEWAY_NODE_URL || (tailnetIPv4() ? `http://${tailnetIPv4()}:${PORT}` : '')).replace(/\/+$/, '');
 if (NODE_URL_BASE) console.log(`[gateway] node download base: ${NODE_URL_BASE}`);
 const SECRET = CONFIG.sessionSecret; // HMAC key for stateless session tokens
+if (typeof SECRET !== 'string' || SECRET.length < 32 || /REPLACE/i.test(SECRET)) {
+  console.error('[gateway] nodes.json sessionSecret is missing or still a placeholder — generate one with: openssl rand -hex 32');
+  process.exit(1);
+}
 const USERS_PATH = path.join(__dirname, 'users.json');
 const LASTVIEW_PATH = path.join(__dirname, 'lastview.json'); // per-user "what session was I looking at" — server side of truth, survives iOS localStorage loss
 let lastview = {};
 try { lastview = JSON.parse(fs.readFileSync(LASTVIEW_PATH, 'utf8') || '{}'); } catch {}
 let lvT = null;
-function saveLastview() { clearTimeout(lvT); lvT = setTimeout(() => { try { fs.writeFileSync(LASTVIEW_PATH, JSON.stringify(lastview)); } catch {} }, 1000); }
+function saveLastview() { clearTimeout(lvT); lvT = setTimeout(() => { try { fs.writeFileSync(LASTVIEW_PATH, JSON.stringify(lastview), { mode: 0o600 }); try { fs.chmodSync(LASTVIEW_PATH, 0o600); } catch {} } catch {} }, 1000); }
 // ---- web push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256, zero-dependency) ----
 const VAPID_PATH = path.join(__dirname, 'vapid.json'); // gitignored: ES256 signing key
 const PUSH_SUBS_PATH = path.join(__dirname, 'push-subs.json'); // gitignored: per-user push subscriptions, survives restarts
@@ -79,14 +83,43 @@ function loadUsers() {
   }
 }
 
-function verifyPassword(username, password) {
+function scryptAsync(password, salt, keylen = 64) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
+async function verifyPassword(username, password) {
   const rec = loadUsers()[username];
   if (!rec) return false;
   try {
-    const test = crypto.scryptSync(password, Buffer.from(rec.salt, 'hex'), 64);
-    return crypto.timingSafeEqual(test, Buffer.from(rec.hash, 'hex'));
+    const test = await scryptAsync(password, Buffer.from(rec.salt, 'hex'), 64);
+    const hash = Buffer.from(rec.hash, 'hex');
+    return test.length === hash.length && crypto.timingSafeEqual(test, hash);
   } catch {
     return false;
+  }
+}
+
+// Login brute-force guard: per IP+username sliding failure budget.
+const LOGIN_WINDOW_MS = Number(process.env.GATEWAY_LOGIN_WINDOW_MS) || 5 * 60 * 1000;
+const LOGIN_MAX_FAILS = Number(process.env.GATEWAY_LOGIN_MAX_FAILS) || 10;
+const loginFails = new Map(); // key -> { n, first, until }
+function loginBlocked(key) {
+  const r = loginFails.get(key);
+  if (!r) return false;
+  if (r.until && r.until > Date.now()) return true;
+  if (Date.now() - r.first > LOGIN_WINDOW_MS) { loginFails.delete(key); return false; }
+  return false;
+}
+function noteLoginFail(key) {
+  const now = Date.now();
+  let r = loginFails.get(key);
+  if (!r || now - r.first > LOGIN_WINDOW_MS) { r = { n: 0, first: now, until: 0 }; loginFails.set(key, r); }
+  r.n += 1;
+  if (r.n >= LOGIN_MAX_FAILS) r.until = now + LOGIN_WINDOW_MS;
+  if (loginFails.size > 1000) {
+    for (const [k, v] of loginFails) if (now - Math.max(v.until || 0, v.first) > LOGIN_WINDOW_MS) loginFails.delete(k);
   }
 }
 
@@ -117,10 +150,34 @@ function verifySession(token) {
   }
 }
 
-function checkAuth(req, url) {
-  const q = url.searchParams.get('token');
-  const h = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  return verifySession(q || h);
+const SESSION_COOKIE = 'ocgw_session';
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+  }
+  return out;
+}
+function sessionTokenFromReq(req) {
+  const h = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  return h || parseCookies(req)[SESSION_COOKIE] || '';
+}
+function isSecureRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || !!req.socket.encrypted;
+}
+function sessionCookie(token, req, maxAgeSec = Math.floor(SESSION_TTL / 1000)) {
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${isSecureRequest(req) ? '; Secure' : ''}`;
+}
+function clearSessionCookie(req) {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isSecureRequest(req) ? '; Secure' : ''}`;
+}
+function checkAuth(req) {
+  return verifySession(sessionTokenFromReq(req));
 }
 
 // ---- short-lived, path-bound file URLs ----
@@ -128,7 +185,7 @@ function checkAuth(req, url) {
 // end up in history, logs and Referer headers. /api/file-url mints a capability for exactly one
 // node+path for FILE_URL_TTL, and /f/<token> serves it without any user token.
 const FILE_URL_TTL = 10 * 60 * 1000;
-const FILE_SENSITIVE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.env(?:\.[^/]+)?|id_rsa|id_ed25519|credentials(?:\.[^/]+)?|shadow|passwd)(?:\/|$)/i;
+const FILE_SENSITIVE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.git|\.config\/gcloud|\.env(?:\.[^/]+)?|\.npmrc|\.netrc|\.bash_history|\.zsh_history|\.python_history|id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|known_hosts|credentials(?:\.[^/]+)?|shadow|passwd)(?:\/|$)/i;
 const FILE_ALLOW_ROOTS = (process.env.FILE_ALLOW_ROOTS
   || '/home:/Users:/tmp:/private/tmp:/private/var/folders:/var/folders:/var/tmp:/Volumes:/mnt:/media:/data:/workspace:/opt:/srv')
   .split(':').map((s) => s.replace(/\/+$/, '')).filter(Boolean);
@@ -201,20 +258,30 @@ function serveSignedFile(req, res, url) {
   upstream.end();
 }
 
-async function readBody(req) {
-  let body = '';
-  for await (const c of req) body += c;
-  return JSON.parse(body || '{}');
+async function readBody(req, limit = 1024 * 1024) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > limit) { const e = new Error('payload too large'); e.status = 413; throw e; }
+    chunks.push(c);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    const e = new Error('bad request'); e.status = 400; throw e;
+  }
 }
 
-function changePassword(res, username, oldPassword, newPassword) {
+async function changePassword(res, username, oldPassword, newPassword) {
   // 403, not 401: a wrong old password is a credential failure on an otherwise valid session.
   // 401 here would make the web client treat the session as revoked and bounce the user to the login screen.
-  if (!verifyPassword(username, oldPassword)) return sendJSON(res, 403, { error: { message: '当前密码不正确' } });
+  if (!(await verifyPassword(username, oldPassword))) return sendJSON(res, 403, { error: { message: '当前密码不正确' } });
   if (typeof newPassword !== 'string' || newPassword.length < 6) return sendJSON(res, 400, { error: { message: '新密码至少 6 位' } });
   const users = loadUsers();
   const salt = crypto.randomBytes(16);
-  users[username] = { salt: salt.toString('hex'), hash: crypto.scryptSync(newPassword, salt, 64).toString('hex'), pv: (users[username]?.pv || 0) + 1 };
+  const hash = await scryptAsync(newPassword, salt, 64);
+  users[username] = { salt: salt.toString('hex'), hash: hash.toString('hex'), pv: (users[username]?.pv || 0) + 1 };
   fs.writeFileSync(USERS_PATH, JSON.stringify({ users }, null, 2) + '\n', { mode: 0o600 });
   sendJSON(res, 200, { data: { ok: true } });
 }
@@ -225,11 +292,10 @@ function sendJSON(res, code, obj) {
   res.end(body);
 }
 
-// Diagnostics for auth rejects: method, path, reject reason, token prefix, username, UA. Never logs passwords.
+// Diagnostics for auth rejects: method, path, reject reason, username, UA. Never logs credentials or tokens.
 function logReject(req, url, reason, extra = '') {
   const ua = (req.headers['user-agent'] || '').slice(0, 50);
-  const tok = url.searchParams.get('token') || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  console.log(`[401] ${req.method} ${url.pathname} reason=${reason} tok=${tok ? tok.slice(0, 8) : '-'}${extra} ua=${ua}`);
+  console.log(`[401] ${req.method} ${url.pathname} reason=${reason}${extra} ua=${ua}`);
 }
 
 // ---- gwsnap: streaming snapshot store ----
@@ -373,9 +439,10 @@ async function trashGuard(nodeId, req, url) { // returns true when the DELETE ma
     // Hollow shells (only model-switched/system events) hold no conversation: nothing to preserve.
     if (!Array.isArray(full) || !full.some((m) => m && (m.type === 'user' || m.type === 'assistant'))) return true;
     const session = await get(`/session/${sid}`);
-    fs.mkdirSync(TRASH_DIR, { recursive: true });
+    fs.mkdirSync(TRASH_DIR, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(TRASH_DIR, 0o700); } catch {}
     const f = path.join(TRASH_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}_${nodeId}_${sid.slice(0, 24)}.json`);
-    fs.writeFileSync(f, JSON.stringify({ node: nodeId, sid, deletedAt: new Date().toISOString(), session, messages: full }, null, 2));
+    fs.writeFileSync(f, JSON.stringify({ node: nodeId, sid, deletedAt: new Date().toISOString(), session, messages: full }, null, 2), { mode: 0o600 });
     console.log(`[trash] backed up ${nodeId}/${sid} -> ${f}`);
     return true;
   } catch (e) {
@@ -794,29 +861,61 @@ function serveStatic(req, res, url) {
   });
 }
 
-// ---- arbitrary file upload: phone -> gateway (NAS disk) -> node downloads via curl ----
+// ---- arbitrary file upload: phone -> gateway (disk) -> node downloads via curl ----
 const UPLOAD_DIR = path.join(__dirname, '..', 'uploads'); // volume-mounted: /app/uploads on NAS host
 const MAX_UPLOAD = 200 * 1024 * 1024;
-const ensureUploadDir = () => { try { fs.mkdirSync(UPLOAD_DIR, { recursive: true }); } catch {} };
+const UPLOAD_RETENTION_MS = (Number(process.env.UPLOAD_RETENTION_DAYS) || 7) * 86400000;
+const ensureUploadDir = () => { try { fs.mkdirSync(UPLOAD_DIR, { recursive: true, mode: 0o700 }); try { fs.chmodSync(UPLOAD_DIR, 0o700); } catch {} } catch {} };
+function pruneUploads() {
+  try {
+    const now = Date.now();
+    for (const f of fs.readdirSync(UPLOAD_DIR)) {
+      if (!/^u[0-9a-f]{16}_/.test(f)) continue;
+      const p = path.join(UPLOAD_DIR, f);
+      try { fs.chmodSync(p, 0o600); } catch {}
+      try { if (now - fs.statSync(p).mtimeMs > UPLOAD_RETENTION_MS) fs.unlinkSync(p); } catch {}
+    }
+  } catch {}
+}
+setTimeout(pruneUploads, 0).unref();
+setInterval(pruneUploads, 3600000).unref();
 
 function uploadFile(req, res, url) { // raw body stream; ?name= original filename; returns {id} usable at /files/<id>
   const name = (url.searchParams.get('name') || 'file').slice(0, 120).replace(/[\\/\x00-\x1f]/g, '_');
-  const len = parseInt(req.headers['content-length'] || '0', 10);
-  if (!len) return sendJSON(res, 400, { error: { message: 'missing content-length' } });
+  const len = Number(req.headers['content-length']);
+  if (!Number.isInteger(len) || len <= 0) return sendJSON(res, 400, { error: { message: 'missing or invalid content-length' } });
   if (len > MAX_UPLOAD) return sendJSON(res, 413, { error: { message: '文件超过 200MB 上限' } });
   ensureUploadDir();
   const id = crypto.randomBytes(8).toString('hex'); // unguessable id = download capability (no auth on /files/)
   const safe = `u${id}_${name}`;
   const dest = path.join(UPLOAD_DIR, safe);
-  const out = fs.createWriteStream(dest);
+  const out = fs.createWriteStream(dest, { flags: 'wx', mode: 0o600 });
   let n = 0, done = false;
-  req.on('data', (c) => { // defend even if content-length lied
+  const fail = (code, message) => {
+    if (done) return;
+    done = true;
+    try { req.unpipe(out); } catch {}
+    try { out.destroy(); } catch {}
+    try { fs.unlinkSync(dest); } catch {}
+    if (!res.headersSent && !res.writableEnded) sendJSON(res, code, { error: { message } });
+  };
+  req.on('data', (c) => { // defend even if content-length lied or body is oversized
     n += c.length;
-    if (n > MAX_UPLOAD && !done) { done = true; req.unpipe(out); out.destroy(); try { fs.unlinkSync(dest); } catch {} sendJSON(res, 413, { error: { message: '文件超过 200MB 上限' } }); }
+    if (n > MAX_UPLOAD) return fail(413, '文件超过 200MB 上限');
+    if (n > len) return fail(400, '上传长度超过声明值');
   });
+  req.on('aborted', () => fail(400, 'upload aborted'));
+  req.on('error', () => fail(400, 'read failed'));
+  req.on('close', () => { if (!done && !req.complete) fail(400, 'upload aborted'); });
   req.pipe(out);
-  out.on('finish', () => { if (!done) { done = true; console.log(`[upload] ${name} ${n}B -> ${safe} ua=${(req.headers['user-agent'] || '').slice(0, 40)}`); sendJSON(res, 200, { data: { id, name, size: n, url: `/files/${id}`, ...(NODE_URL_BASE ? { nodeUrl: `${NODE_URL_BASE}/files/${id}` } : {}) } }); } });
-  out.on('error', () => { if (!done) { done = true; sendJSON(res, 500, { error: { message: 'write failed' } }); } });
+  out.on('error', () => fail(500, 'write failed'));
+  out.on('finish', () => {
+    if (done) return;
+    if (n !== len) return fail(400, '上传长度与声明不一致');
+    done = true;
+    console.log(`[upload] ${id} ${n}B`);
+    sendJSON(res, 200, { data: { id, name, size: n, url: `/files/${id}`, ...(NODE_URL_BASE ? { nodeUrl: `${NODE_URL_BASE}/files/${id}` } : {}) } });
+  });
 }
 
 const ASR_PROMPT = '以下是普通话的句子。';
@@ -835,7 +934,7 @@ const ASR_BACKENDS = (() => {
   const backends = [];
   const doubaoKey = process.env.DOUBAO_ASR_KEY_FILE || path.join(os.homedir(), '.volc_asr_key');
   if (fs.existsSync(doubaoKey)) backends.push({ name: 'doubao', keyFile: doubaoKey, rt: 0.15, overhead: 3000, min: 5000, max: 30000 }); // seed-asr flash, ~0.1x realtime + network
-  if (process.env.ASR_WHISPER_BASE) backends.push({ name: 'whisper', base: process.env.ASR_WHISPER_BASE.replace(/\/+$/, ''), extra: process.env.ASR_WHISPER_EXTRA || '&beam_size=1', rt: 0.6, overhead: 6000, min: 8000, max: 300000 }); // greedy beam=1: same zh accuracy as beam5, measured ~0.4x realtime on medium/int8
+  if (process.env.ASR_WHISPER_BASE) backends.push({ name: 'whisper', base: process.env.ASR_WHISPER_BASE.replace(/\/+$/, ''), token: process.env.ASR_WHISPER_TOKEN || '', extra: process.env.ASR_WHISPER_EXTRA || '&beam_size=1', rt: 0.6, overhead: 6000, min: 8000, max: 300000 }); // greedy beam=1: same zh accuracy as beam5, measured ~0.4x realtime on medium/int8
   if (!backends.length) console.log('[asr] no backend configured (DOUBAO_ASR_KEY_FILE / ASR_WHISPER_BASE) — voice input disabled');
   return backends;
 })();
@@ -881,7 +980,8 @@ async function asrCall(b, mkfd, timeout, audio, ct) { // one attempt; doubao is 
     bumpAsrUsage(o.ms); // billed audio time, accumulate for the usage panel
     return o;
   }
-  const r = await fetch(b.base + '/asr?task=transcribe&language=zh&output=json&initial_prompt=' + encodeURIComponent(ASR_PROMPT) + (b.extra || ''), { method: 'POST', body: mkfd(), signal: AbortSignal.timeout(timeout) });
+  const headers = b.token ? { Authorization: `Bearer ${b.token}` } : {};
+  const r = await fetch(b.base + '/asr?task=transcribe&language=zh&output=json&initial_prompt=' + encodeURIComponent(ASR_PROMPT) + (b.extra || ''), { method: 'POST', body: mkfd(), headers, signal: AbortSignal.timeout(timeout) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.message || j.detail || r.status);
   return j;
@@ -906,7 +1006,7 @@ async function asrTranscribe(req, res) { // POST /api/asr — raw audio body -> 
       for (const b of ASR_BACKENDS) {
         const to = asrTimeout(b, n); // conservative cutoff derived from voice length
         const t1 = Date.now();
-        try { j = await asrCall(b, mkfd, to, audio, ct); backend = b.name; console.log(`[asr] OK via ${b.name} in ${Date.now() - t1}ms (cutoff ${to / 1000}s) "${String(j.text || '').slice(0, 40)}"`); break; }
+        try { j = await asrCall(b, mkfd, to, audio, ct); backend = b.name; console.log(`[asr] OK via ${b.name} in ${Date.now() - t1}ms (cutoff ${to / 1000}s) chars=${String(j.text || '').length}`); break; }
         catch (e) { console.log(`[asr] ${b.name} failed after ${Date.now() - t1}ms (cutoff ${to / 1000}s): ${e.message}`); }
       }
       if (!j) throw new Error('所有识别后端均不可用');
@@ -933,32 +1033,49 @@ function serveUpload(req, res, url) { // GET /files/<16-hex-id> — no auth: ran
 }
 
 const server = http.createServer((req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
   const url = new URL(req.url, 'http://x');
   if (url.pathname.startsWith('/f/')) return serveSignedFile(req, res, url);
   if (url.pathname.startsWith('/files/')) return serveUpload(req, res, url);
   if (url.pathname.startsWith('/api/')) {
     // Auth endpoints are reachable without a session.
     if (url.pathname === '/api/auth/login' && req.method === 'POST') {
-      return readBody(req).then(({ username, password }) => {
-        if (typeof username === 'string' && typeof password === 'string' && verifyPassword(username, password)) {
-          sendJSON(res, 200, { data: { token: issueToken(username), username } });
+      return readBody(req).then(async ({ username, password }) => {
+        const clientKey = `${req.socket.remoteAddress || 'unknown'}|${typeof username === 'string' ? username : ''}`;
+        if (loginBlocked(clientKey)) return sendJSON(res, 429, { error: { message: '尝试次数过多，请稍后再试' } });
+        if (typeof username === 'string' && typeof password === 'string' && await verifyPassword(username, password)) {
+          loginFails.delete(clientKey);
+          const token = issueToken(username);
+          res.setHeader('Set-Cookie', sessionCookie(token, req));
+          sendJSON(res, 200, { data: { token, username } });
         } else {
+          noteLoginFail(clientKey);
           logReject(req, url, 'bad credentials', ` user=${username || '-'}`);
           sendJSON(res, 401, { error: { message: '用户名或密码错误' } });
         }
       }).catch(() => sendJSON(res, 400, { error: { message: 'bad request' } }));
     }
-    const [auth, authErr] = checkAuth(req, url);
+    if (url.pathname === '/api/auth/logout' && req.method === 'POST') {
+      res.setHeader('Set-Cookie', clearSessionCookie(req));
+      return sendJSON(res, 200, { data: { ok: true } });
+    }
+    const [auth, authErr] = checkAuth(req);
     if (url.pathname === '/api/auth/password' && req.method === 'POST') {
       // Identity via session token OR username+oldPassword (the change itself proves ownership).
-      return readBody(req).then(({ username, oldPassword, newPassword }) => {
+      return readBody(req).then(async ({ username, oldPassword, newPassword }) => {
+        const pwKey = `pw|${req.socket.remoteAddress || 'unknown'}|${typeof username === 'string' ? username : ''}`;
+        if (!auth && loginBlocked(pwKey)) return sendJSON(res, 429, { error: { message: '尝试次数过多，请稍后再试' } });
         const user = auth ? auth.u
-          : (typeof username === 'string' && typeof oldPassword === 'string' && verifyPassword(username, oldPassword) ? username : null);
+          : (typeof username === 'string' && typeof oldPassword === 'string' && await verifyPassword(username, oldPassword) ? username : null);
         if (!user) {
+          if (!auth) noteLoginFail(pwKey);
           logReject(req, url, auth ? 'ok-auth-but-wrong-old-password' : authErr, ` user=${username || '-'}`);
           return sendJSON(res, 401, { error: { message: `unauthorized (${auth ? '当前密码不正确' : authErr})` } });
         }
-        changePassword(res, user, oldPassword, newPassword);
+        if (!auth) loginFails.delete(pwKey);
+        await changePassword(res, user, oldPassword, newPassword);
       }).catch(() => sendJSON(res, 400, { error: { message: 'bad request' } }));
     }
     if (url.pathname === '/api/push/receipt') { // unauthenticated telemetry: SW push-event-fired beacon from the device (proves delivery reached the SW; body ignored, timestamp is the signal)
@@ -970,7 +1087,14 @@ const server = http.createServer((req, res) => {
       logReject(req, url, authErr);
       return sendJSON(res, 401, { error: { message: `unauthorized (${authErr})` } });
     }
-    if (auth.exp - Date.now() < RENEW_AFTER) res.setHeader('X-Renewed-Token', issueToken(auth.u)); // sliding renewal
+    const reqToken = sessionTokenFromReq(req);
+    if (auth.exp - Date.now() < RENEW_AFTER) { // sliding renewal: rotate the card + HttpOnly cookie for SSE
+      const nt = issueToken(auth.u);
+      res.setHeader('X-Renewed-Token', nt);
+      res.setHeader('Set-Cookie', sessionCookie(nt, req));
+    } else if (reqToken && !parseCookies(req)[SESSION_COOKIE]) {
+      res.setHeader('Set-Cookie', sessionCookie(reqToken, req)); // migrate header-only sessions to the cookie used by EventSource
+    }
     if (url.pathname === '/api/lastview' && req.method === 'POST') {
       // durable per-user last-browse record: the phone's localStorage can roll back when iOS kills the PWA before flush
       return readBody(req).then(({ node, session }) => {

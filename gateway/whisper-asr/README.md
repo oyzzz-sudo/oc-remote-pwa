@@ -37,6 +37,11 @@ curl http://127.0.0.1:9001/   # health: {"status":"ok",...}
 Then point the gateway at it: `ASR_WHISPER_BASE=http://127.0.0.1:9001` (or the host's
 tailnet IP if it runs on a different machine).
 
+Optional hardening: set `ASR_WHISPER_TOKEN=<random>` on both the service and the gateway
+(the gateway then sends `Authorization: Bearer <token>` and the service rejects other
+callers). Uploads larger than 30MB are rejected by default (`ASR_MAX_BYTES` overrides
+this). Keep the service bound to localhost/tailnet, not a public interface.
+
 ## Why two ASR backends (Doubao cloud first, local whisper fallback)
 
 The gateway tries backends in order (see `ASR_BACKENDS` in `gateway/server.mjs`):

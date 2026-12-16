@@ -17,7 +17,14 @@ DIR="${DEPLOY_DIR:-apps/oc-remote-pwa}"
 CONTAINER="${DEPLOY_CONTAINER:-oc-remote-pwa}"
 
 ssh -i "$KEY" "$HOST" "mkdir -p ~/$DIR/gateway ~/$DIR/web"
-rsync -az -e "ssh -i $KEY" --exclude 'users.json' "$LOCAL_ROOT/gateway/" "$HOST:$DIR/gateway/"
+# Never sync local runtime secrets/state: remote owns its own nodes.json/users.json/vapid.json/etc.
+rsync -az --delete -e "ssh -i $KEY" \
+  --exclude 'users.json' --exclude 'nodes.json' --exclude 'vapid.json' \
+  --exclude 'push-subs.json' --exclude 'push-notify.json' --exclude 'push-prefs.json' \
+  --exclude 'lastview.json' --exclude 'asr-usage.json' \
+  --exclude 'trash/' --exclude 'uploads/' --exclude '.token' --exclude 'whisper-asr/.token' \
+  --exclude '__pycache__/' --exclude '*.log' --exclude '.DS_Store' \
+  "$LOCAL_ROOT/gateway/" "$HOST:$DIR/gateway/"
 rsync -az --delete -e "ssh -i $KEY" "$LOCAL_ROOT/web/" "$HOST:$DIR/web/"
-ssh -i "$KEY" "$HOST" "chmod 600 $DIR/gateway/nodes.json $DIR/gateway/users.json && docker restart $CONTAINER" >/dev/null
+ssh -i "$KEY" "$HOST" "chmod 600 $DIR/gateway/nodes.json $DIR/gateway/users.json 2>/dev/null || true; docker restart $CONTAINER" >/dev/null
 echo "deployed + container restarted"
