@@ -34,6 +34,23 @@ phone ←—— encrypted link ——→ your computer
 2. **A phone**
 3. **Tailscale** — a free little tool that lets your phone securely reach your home computer from outside. No router changes.
 
+## How is it installed? — you don't type commands; your agent does
+
+The way this project is deployed: **hand the whole repo to your AI agent**
+(Claude Code, OpenCode, ...) and tell it:
+
+> Deploy this following docs/agent-guide.md.
+
+Then:
+
+1. The agent reads the manual and does the configs and services itself
+2. When it hits a step **only a human can do** (install Tailscale, log in), it will
+   **stop and remind you**
+3. You do those few things by hand; the agent does everything else
+4. Finally, add the app to your phone's home screen — done
+
+You never touch a terminal.
+
 ## Things only YOU can do (~5–10 minutes, an agent can't)
 
 1. Create a Tailscale account (tailscale.com — sign in with Google / GitHub)

@@ -46,6 +46,24 @@ ops/                  opencode storage GC cron script
 docs/                 human intro (guide-zh.md) + this manual
 ```
 
+## Human-in-the-loop: steps the USER must do by hand
+
+This project is deployed **by an agent, not by the user** — the user-facing guides
+([guide.md](guide.md), [guide-zh.md](guide-zh.md)) tell users to hand the repo to you
+and say "deploy this following docs/agent-guide.md". When following this manual, pause
+and walk the user through these steps — they cannot be automated:
+
+1. Create / log into a Tailscale account (browser, user's own credentials)
+2. Install Tailscale on the phone + log into the same account
+3. Install Tailscale on the gateway host + `tailscale up` (browser auth click)
+4. After the gateway is up: open the https URL on the phone → "Add to Home Screen"
+5. Let the user pick a login password (prompt twice via `setpw.mjs`)
+6. Optional features: the user must obtain their own provider keys (Volcengine for
+   Doubao ASR, GLM/DeepSeek/Volcengine for the usage panel) — never invent or reuse keys
+
+Everything else in this manual (configs, key generation, services, users.json) is
+agent-automatable.
+
 ## Quickstart (agent: run these in order)
 
 ### 0. Prerequisites

@@ -35,6 +35,16 @@ phone ←—— encrypted link (Tailscale) ——→ your computer
 Things only you can do (install Tailscale, log in, "Add to Home Screen"):
 see the guide's checklist — 5–10 minutes, everything else can be delegated to your agent.
 
+## How do I install it? / 怎么装
+
+**You don't type commands — your agent does.** 把仓库交给你的 AI agent，让它照手册部署：
+
+> Hand the repo to your AI agent and say: **"Deploy this following docs/agent-guide.md."**
+
+It will configure everything itself and pause to walk you through the few steps only
+you can do (install Tailscale, log in, add to Home Screen). 你全程不用敲命令。
+Full operational detail in [docs/agent-guide.md](docs/agent-guide.md).
+
 ## Docs / 文档
 
 | Doc | Language | For |
